@@ -1,0 +1,68 @@
+# Compile l'image Docker de cal.diy pour rdv.awsom-conseil.com et la publie sur ghcr.io.
+# Lancement à la main seulement : onglet Actions > « Image cal.diy » > Run workflow.
+name: Image cal.diy
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Version de cal.diy à compiler (branche, tag ou commit)"
+        default: "main"
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      # La compilation de cal.diy a besoin d'une base joignable (comme leur propre chaîne de publication).
+      database:
+        image: postgres:16
+        env:
+          POSTGRES_USER: build
+          POSTGRES_PASSWORD: build
+          POSTGRES_DB: calendso
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+    steps:
+      - name: Récupérer cal.diy
+        uses: actions/checkout@v4
+        with:
+          repository: calcom/cal.diy
+          ref: ${{ inputs.ref }}
+
+      - name: Nom de l'image
+        id: nom
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cal.diy" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Fermer les inscriptions publiques
+        # Variable NEXT_PUBLIC_ : figée à la compilation, le Dockerfile ne la reçoit pas autrement.
+        run: echo "NEXT_PUBLIC_DISABLE_SIGNUP=true" >> apps/web/.env.production
+
+      - name: Connexion à ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Compiler
+        # Les clés secrètes ne sont pas mises dans l'image : les vraies sont données par Coolify au lancement.
+        run: |
+          docker build --network host \
+            --build-arg NEXT_PUBLIC_WEBAPP_URL=https://rdv.awsom-conseil.com \
+            --build-arg NEXT_PUBLIC_LICENSE_CONSENT=agree \
+            --build-arg CALCOM_TELEMETRY_DISABLED=1 \
+            --build-arg DATABASE_URL=postgresql://build:build@localhost:5432/calendso \
+            --build-arg MAX_OLD_SPACE_SIZE=8192 \
+            -t "${{ steps.nom.outputs.image }}:latest" \
+            -t "${{ steps.nom.outputs.image }}:${{ steps.nom.outputs.sha }}" .
+
+      - name: Publier
+        run: docker push --all-tags "${{ steps.nom.outputs.image }}"
+
+      - name: Résumé
+        run: |
+          echo "Image publiée : ${{ steps.nom.outputs.image }}:${{ steps.nom.outputs.sha }} (et :latest)" >> "$GITHUB_STEP_SUMMARY"
